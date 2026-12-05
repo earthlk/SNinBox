@@ -2489,7 +2489,8 @@ async function api(params, method, _try) {
 
 // ======== UPLOAD CSV ========
 var _csvData = null; // { zone: [rows] }
-var _csvBadRows = 0;  // จำนวนแถวที่คอลัมน์ไม่ครบในไฟล์ล่าสุด — >0 คือไฟล์เพี้ยน
+var _csvBadRows = 0;  // จำนวนแถวที่คอลัมน์ไม่ครบในไฟล์ล่าสุด (ใช้แสดงผลเท่านั้น)
+var _zoneBadSN  = {}; // { zone: {n, lines[]} } แถวที่ sn ใช้ไม่ได้ แยกรายโซน
 
 const REQUIRED_COLS = ['zone','item','item_name','code','shortname','sn','sn_date','agging','cost'];
 
@@ -2619,7 +2620,7 @@ function parseCSV(text) {
 
 function validateAndPreviewCSV(text) {
   var parsed = parseCSV(text);
-  _csvBadRows = parsed.badRows.length;   // ไฟล์ parse สะอาดหรือไม่ — ใช้ตัดสินใจว่าจะตรวจตัดสต็อกไหม
+  _csvBadRows = parsed.badRows.length;   // ใช้แสดงในสรุปท้ายตารางเท่านั้น
   if (!parsed) { showErr('ไม่สามารถอ่านไฟล์ได้'); return; }
     
      if (parsed.badRows.length) {
@@ -2650,7 +2651,8 @@ function validateAndPreviewCSV(text) {
 
   // แยกตาม zone
   var zoneMap = {}, unknownVals = {};
-  parsed.rows.forEach(function(r) {
+  _zoneBadSN = {};                       // รายโซน: แถวที่ sn ใช้ไม่ได้ (ทำให้ตรวจตัดสต็อกเชื่อไม่ได้)
+  parsed.rows.forEach(function(r, ri) {
     var z = String(r.zone || '').trim();
     if (!z) return;
     // หา Zone key จากตัวอักษรแรกของค่า zone (ตาม ZONES)
@@ -2661,6 +2663,13 @@ function validateAndPreviewCSV(text) {
     if (!zKey) { zKey = '_unknown'; (unknownVals[zU] = unknownVals[zU] || 0, unknownVals[zU]++); }
     if (!zoneMap[zKey]) zoneMap[zKey] = [];
     zoneMap[zKey].push(r);
+
+    // sn ต้องเป็นตัวเลข 10 หลัก ถ้าไม่ใช่แปลว่าแถวนั้นเลื่อนคอลัมน์หรือข้อมูลขาด
+    if (!/^[0-9]{10}$/.test(normSN(r.sn))) {
+      if (!_zoneBadSN[zKey]) _zoneBadSN[zKey] = { n: 0, lines: [] };
+      _zoneBadSN[zKey].n++;
+      if (_zoneBadSN[zKey].lines.length < 10) _zoneBadSN[zKey].lines.push(ri + 2);
+    }
   });
 
   _csvData = zoneMap;
@@ -2679,7 +2688,13 @@ function validateAndPreviewCSV(text) {
              + '<br><span style="color:var(--muted)">โซนที่ระบบรองรับ: ' + ZONES.join(', ') + '</span></td></tr>';
       hasErr = true;
     } else {
-      tbody += '<tr><td><b>Zone ' + zKey + '</b></td><td>' + rows.length + ' rows</td><td class="preview-ok">&#10003; พร้อม Upload</td></tr>';
+      var bs = _zoneBadSN[zKey];
+      tbody += '<tr><td><b>Zone ' + zKey + '</b></td><td>' + rows.length + ' rows</td>'
+             + '<td class="preview-ok">&#10003; พร้อม Upload'
+             + (bs ? '<br><span style="color:var(--yellow);font-weight:700">&#9888; sn ใช้ไม่ได้ '
+                     + bs.n.toLocaleString('th-TH') + ' แถว (บรรทัด ' + bs.lines.join(', ')
+                     + (bs.n > bs.lines.length ? ' …' : '') + ') — โซนนี้จะข้ามการตรวจตัดสต็อก</span>' : '')
+             + '</td></tr>';
     }
   });
 
@@ -2779,10 +2794,10 @@ async function doUpload() {
 
       // เทียบ SN ในกล่องกับ Data SN ชุดใหม่ — ที่หายไปคือถูกตัดสต็อกแล้ว
       // ข้ามถ้าไฟล์ parse ไม่สะอาด เพราะ SN ที่ "หายไป" อาจหายเพราะไฟล์เพี้ยน ไม่ใช่เพราะถูกตัดสต็อก
-      var staleTxt = '';
-      if (_csvBadRows) {
-        staleTxt = ' | <span style="color:var(--yellow)">&#9888; ข้ามการตรวจตัดสต็อก (ไฟล์มีแถวเสีย)</span>';
-        skipChecks.push(z + ' — ไฟล์มี ' + _csvBadRows + ' แถวคอลัมน์ไม่ครบ');
+      var staleTxt = '', badSN = _zoneBadSN[z];
+      if (badSN) {
+        staleTxt = ' | <span style="color:var(--yellow)">&#9888; ข้ามการตรวจตัดสต็อก (sn ใช้ไม่ได้ ' + badSN.n + ' แถว)</span>';
+        skipChecks.push(z + ' — มี ' + badSN.n + ' แถวที่ sn ใช้ไม่ได้ (บรรทัด ' + badSN.lines.join(', ') + ')');
       } else {
         stepEl.innerHTML = '&#9654; Zone ' + z + ' — กำลังตรวจ SN ที่ถูกตัดสต็อก...';
         try {
