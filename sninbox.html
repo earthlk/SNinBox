@@ -150,6 +150,8 @@ tr:hover td{background:rgba(91,141,238,.04)}
 .ttype:hover{border-color:var(--muted);color:var(--text)}
 .ttype.sel-s{border-color:var(--green);background:rgba(52,211,153,.08);color:var(--green)}
 .ttype.sel-m{border-color:var(--yellow);background:rgba(251,191,36,.08);color:var(--yellow)}
+.saveq{text-transform:none;letter-spacing:0;font-size:calc(10px*var(--fs));font-weight:700;
+  color:var(--yellow);background:rgba(251,191,36,.14);border-radius:5px;padding:2px 7px}
 /* ===== กล่องที่มี SN ถูกตัดสต็อกแล้ว ===== */
 .bcard.stale{border-color:var(--red);background:rgba(248,113,113,.07)}
 .bcard.stale:hover{border-color:var(--red)}
@@ -707,7 +709,10 @@ tr.row-new td{background:rgba(52,211,153,.16)!important;transition:background 1.
 
       <!-- SN Input -->
       <div id="snInputArea" style="display:none">
-        <div class="sec-lbl">บันทึก SN</div>
+        <div class="sec-lbl" style="display:flex;align-items:center;gap:8px">
+          <span>บันทึก SN</span>
+          <span id="saveQBadge" class="saveq" style="display:none"></span>
+        </div>
         <div id="kitProgress" style="display:none;font-size:calc(12px*var(--fs));background:var(--card);border:1px solid var(--border);border-radius:8px;padding:6px 10px;margin-bottom:6px"></div>
 	<div id="errLog"></div>
         <div class="sn-block">
@@ -1708,6 +1713,115 @@ function clearSN() {
   resetSNResult();
 }
 
+// ═══ คิวบันทึก — ส่งทีละคำขอ กัน Script Lock ของ GAS ชนกันเองตอนยิงรัว ═══
+// GAS ใช้ withLock() ล็อกทั้งสคริปต์ ถ้ายิงพร้อมกันหลายคำขอจะแย่งล็อกกันเอง
+// แล้วคืน "มีผู้ใช้อื่นกำลังบันทึกอยู่" ทั้งที่เป็นเครื่องเดียวกัน
+var _saveQ = [], _saveBusy = false;
+var _batchOK = null;                 // null = ยังไม่รู้ว่า GAS รองรับส่งเป็นชุด, false = ไม่รองรับ
+const SAVE_MAX_TRY = 4;
+const SAVE_BATCH   = 40;             // ส่งได้สูงสุดกี่ SN ต่อ 1 คำขอ
+
+function isBusyErr(msg) {
+  return /กำลังบันทึกอยู่|ลองใหม่อีกครั้ง|lock|timed? ?out/i.test(String(msg || ''));
+}
+
+// งานที่ปลายทางเดียวกันเท่านั้นที่รวมส่งชุดเดียวกันได้
+function saveKey(p) {
+  return p.action + '|' + (p.zone || p.warehouse || '') + '|' + (p.box_id || p.set_id || '');
+}
+function batchAction(a) {
+  return a === 'addSNToBox' ? 'addSNsToBox' : null;
+}
+
+function queueSave(params, onFail) {
+  _saveQ.push({ params: params, onFail: onFail, tries: 0, key: saveKey(params) });
+  updateSaveBadge();
+  flushSaveQ();
+}
+
+async function flushSaveQ() {
+  if (_saveBusy || !_saveQ.length) return;
+  _saveBusy = true;
+
+  // รวมงานที่ต่อเนื่องกันและปลายทางเดียวกันเป็นชุดเดียว
+  var head  = _saveQ[0];
+  var bAct  = (_batchOK === false) ? null : batchAction(head.params.action);
+  var group = [head], params;
+
+  if (bAct) {
+    for (var i = 1; i < _saveQ.length && group.length < SAVE_BATCH; i++) {
+      if (_saveQ[i].key !== head.key) break;
+      group.push(_saveQ[i]);
+    }
+    params = { action: bAct, rows: group.map(function(j) { return j.params.sn_data; }) };
+    if (head.params.zone)      params.zone      = head.params.zone;
+    if (head.params.warehouse) params.warehouse = head.params.warehouse;
+    if (head.params.box_id)    params.box_id    = head.params.box_id;
+    if (head.params.set_id)    params.set_id    = head.params.set_id;
+  } else {
+    params = head.params;
+  }
+
+  var res = null, err = null;
+  try { res = await api(params, 'POST'); }
+  catch (e) { err = e.message; }
+
+  // GAS ยังไม่ได้ Deploy ตัวที่รองรับชุด — ถอยไปส่งทีละตัวตลอดทั้ง session
+  if (bAct && res && res.error && /unknown action/i.test(res.error)) {
+    _batchOK = false;
+    _saveBusy = false;
+    flushSaveQ();
+    return;
+  }
+  if (bAct && !err && res && !res.error) _batchOK = true;
+
+  // ล็อกชน / เน็ตสะดุด — เก็บทั้งชุดไว้ลองใหม่
+  if ((err || (res && res.error && isBusyErr(res.error))) && head.tries < SAVE_MAX_TRY) {
+    head.tries++;
+    _saveBusy = false;
+    updateSaveBadge();
+    setTimeout(flushSaveQ, 500 * head.tries);
+    return;
+  }
+
+  _saveQ.splice(0, group.length);
+  _saveBusy = false;
+  updateSaveBadge();
+
+  if (err) {
+    group.forEach(function(j) { j.onFail('Network error: ' + err); });
+  } else if (!res) {
+    group.forEach(function(j) { j.onFail('ไม่มีการตอบกลับ'); });
+  } else if (res.error) {
+    group.forEach(function(j) { j.onFail(res.error); });
+  } else if (res.failed && res.failed.length) {
+    // ส่งเป็นชุด: ล้มเฉพาะบางตัว — rollback เฉพาะตัวที่ล้ม
+    var bad = {};
+    res.failed.forEach(function(f) { bad[String(f.sn).trim()] = f.error || 'บันทึกไม่สำเร็จ'; });
+    group.forEach(function(j) {
+      var m = bad[String(j.params.sn_data && j.params.sn_data.sn).trim()];
+      if (m) j.onFail(m);
+    });
+  }
+
+  if (_saveQ.length) flushSaveQ();
+}
+
+function updateSaveBadge() {
+  var el = document.getElementById('saveQBadge');
+  if (!el) return;
+  var n = _saveQ.length;
+  el.style.display = n ? '' : 'none';
+  el.textContent = '⟳ กำลังบันทึก ' + n + ' รายการ'
+                 + (_saveQ[0] && _saveQ[0].tries ? ' (ลองใหม่ครั้งที่ ' + _saveQ[0].tries + ')' : '');
+}
+
+window.addEventListener('beforeunload', function(e) {
+  if (!_saveQ.length) return;
+  e.preventDefault();
+  e.returnValue = '';
+});
+
 // ---- Save SN ----
 async function saveSN() {
   if (!curBox || !curSNData) return;
@@ -1759,31 +1873,27 @@ async function saveSN() {
   renderSNTable(_cacheBoxSNs[boxId]);
   clearSN();
 
-  // 2. ส่งไป GAS background
-  api({ action: 'addSNToBox', zone: curZone, box_id: boxId, sn_data: snDataSnapshot }, 'POST')
-    .then(function(res) {
-      if (res.error) {
-        // rollback เฉพาะ entry สุดท้ายที่เพิ่งเพิ่ม (ไม่ใช้ filter by sn)
-        var idx = _cacheBoxSNs[boxId].lastIndexOf(snEntry);
-        if (idx === -1) {
-          // หา by reference ไม่เจอ หา by sn+added_date แทน
-          idx = _cacheBoxSNs[boxId].findIndex(function(r) {
-            return r.sn === snEntry.sn && r.added_date === snEntry.added_date;
-          });
-        }
-        if (idx !== -1) _cacheBoxSNs[boxId].splice(idx, 1);
-        if (window._boxes && window._boxes[boxId]) {
-          window._boxes[boxId].sn_count = _cacheBoxSNs[boxId].length;
-          var countEl2 = document.querySelector('#bc_' + boxId + ' .bcard-count');
-          if (countEl2) countEl2.textContent = _cacheBoxSNs[boxId].length + ' SN';
-        }
-        renderSNTable(_cacheBoxSNs[boxId]);
-        showSNErr('บันทึกไม่สำเร็จ: ' + res.error);
+  // 2. เข้าคิวส่งไป GAS (ทีละคำขอ กัน lock ชนกัน)
+  queueSave(
+    { action: 'addSNToBox', zone: curZone, box_id: boxId, sn_data: snDataSnapshot },
+    function(msg) {
+      // rollback เฉพาะ entry ที่เพิ่งเพิ่ม
+      var idx = _cacheBoxSNs[boxId].lastIndexOf(snEntry);
+      if (idx === -1) {
+        idx = _cacheBoxSNs[boxId].findIndex(function(r) {
+          return r.sn === snEntry.sn && r.added_date === snEntry.added_date;
+        });
       }
-    })
-    .catch(function(e) {
-      showToast('Network error: ' + e.message, 'err');
-    });
+      if (idx !== -1) _cacheBoxSNs[boxId].splice(idx, 1);
+      if (window._boxes && window._boxes[boxId]) {
+        window._boxes[boxId].sn_count = _cacheBoxSNs[boxId].length;
+        var countEl2 = document.querySelector('#bc_' + boxId + ' .bcard-count');
+        if (countEl2) countEl2.textContent = _cacheBoxSNs[boxId].length + ' SN';
+      }
+      if (curBox && curBox.box_id === boxId) renderSNTable(_cacheBoxSNs[boxId]);
+      showSNErr('บันทึกไม่สำเร็จ: ' + msg, snEntry.sn);
+    }
+  );
 }
 
 // ---- Remove SN ----
@@ -2379,6 +2489,7 @@ async function api(params, method, _try) {
 
 // ======== UPLOAD CSV ========
 var _csvData = null; // { zone: [rows] }
+var _csvBadRows = 0;  // จำนวนแถวที่คอลัมน์ไม่ครบในไฟล์ล่าสุด — >0 คือไฟล์เพี้ยน
 
 const REQUIRED_COLS = ['zone','item','item_name','code','shortname','sn','sn_date','agging','cost'];
 
@@ -2508,6 +2619,7 @@ function parseCSV(text) {
 
 function validateAndPreviewCSV(text) {
   var parsed = parseCSV(text);
+  _csvBadRows = parsed.badRows.length;   // ไฟล์ parse สะอาดหรือไม่ — ใช้ตัดสินใจว่าจะตรวจตัดสต็อกไหม
   if (!parsed) { showErr('ไม่สามารถอ่านไฟล์ได้'); return; }
     
      if (parsed.badRows.length) {
@@ -2634,7 +2746,7 @@ async function doUpload() {
     document.getElementById('progressText').textContent = text;
   }
 
-  var done = 0, failZones = [], staleBoxes = [];
+  var done = 0, failZones = [], staleBoxes = [], skipChecks = [];
   for (var i = 0; i < zones.length; i++) {
     var z      = zones[i];
     var stepEl = document.getElementById('step_' + z);
@@ -2666,15 +2778,24 @@ async function doUpload() {
       if (!resIdx || resIdx.error) throw new Error('CodeIndex: ' + ((resIdx && resIdx.error) || 'ไม่มีการตอบกลับ'));
 
       // เทียบ SN ในกล่องกับ Data SN ชุดใหม่ — ที่หายไปคือถูกตัดสต็อกแล้ว
-      stepEl.innerHTML = '&#9654; Zone ' + z + ' — กำลังตรวจ SN ที่ถูกตัดสต็อก...';
+      // ข้ามถ้าไฟล์ parse ไม่สะอาด เพราะ SN ที่ "หายไป" อาจหายเพราะไฟล์เพี้ยน ไม่ใช่เพราะถูกตัดสต็อก
       var staleTxt = '';
-      try {
-        var resSt = await api({ action: 'checkStaleSNs', zone: z }, 'POST');
-        if (resSt && !resSt.error && resSt.boxes && resSt.boxes.length) {
-          resSt.boxes.forEach(function(x) { staleBoxes.push(z + ' / ' + x.box_id + ' (' + x.stale + ' SN)'); });
-          staleTxt = ' | <span style="color:var(--red)">&#9888; ล็อก ' + resSt.boxes.length + ' กล่อง</span>';
-        }
-      } catch(e) { console.warn('checkStaleSNs ' + z, e); }
+      if (_csvBadRows) {
+        staleTxt = ' | <span style="color:var(--yellow)">&#9888; ข้ามการตรวจตัดสต็อก (ไฟล์มีแถวเสีย)</span>';
+        skipChecks.push(z + ' — ไฟล์มี ' + _csvBadRows + ' แถวคอลัมน์ไม่ครบ');
+      } else {
+        stepEl.innerHTML = '&#9654; Zone ' + z + ' — กำลังตรวจ SN ที่ถูกตัดสต็อก...';
+        try {
+          var resSt = await api({ action: 'checkStaleSNs', zone: z }, 'POST');
+          if (resSt && resSt.skipped) {
+            staleTxt = ' | <span style="color:var(--yellow)">&#9888; ข้ามการตรวจตัดสต็อก</span>';
+            skipChecks.push(z + ' — ' + (resSt.reason || 'ข้อมูลผิดปกติ'));
+          } else if (resSt && !resSt.error && resSt.boxes && resSt.boxes.length) {
+            resSt.boxes.forEach(function(x) { staleBoxes.push(z + ' / ' + x.box_id + ' (' + x.stale + ' SN)'); });
+            staleTxt = ' | <span style="color:var(--red)">&#9888; ล็อก ' + resSt.boxes.length + ' กล่อง</span>';
+          }
+        } catch(e) { console.warn('checkStaleSNs ' + z, e); }
+      }
 
       stepEl.className = 'progress-step step-done';
       stepEl.innerHTML = '&#10003; Zone ' + z + ' — ' + allRows.length + ' rows | ' + resIdx.codes + ' Code' + staleTxt;
@@ -2696,6 +2817,11 @@ async function doUpload() {
   setProgress(100, 'Upload เสร็จสิ้น!');
   if (failZones.length) showToast('Upload เสร็จ — มีปัญหา ' + failZones.length + ' โซน: ' + failZones.join(', '), 'err');
   else showToast('Upload เสร็จสิ้น ' + zones.length + ' โซน', 'ok');
+
+  if (skipChecks.length) {
+    showToast('\u26a0 ข้ามการตรวจตัดสต็อก ' + skipChecks.length + ' โซน — ดูรายละเอียดใน console', 'err');
+    console.warn('ข้ามการตรวจตัดสต็อก:', skipChecks);
+  }
 
   if (staleBoxes.length) {
     showToast('\u26a0 ล็อก ' + staleBoxes.length + ' กล่อง — มี SN ที่ถูกตัดสต็อกแล้ว', 'err');
@@ -3741,16 +3867,11 @@ async function saveSNToSet() {
   renderSNTable(_cacheSetSNs[setId]);
   clearSN();
 
-  // 2. ส่งไป GAS background
-  api({ action: 'addSNToBoxSet', warehouse: curWarehouse, set_id: setId, sn_data: snDataSnapshot }, 'POST')
-    .then(function(res) {
-      if (!res || res.error) {
-        rollback('บันทึกไม่สำเร็จ: ' + ((res && res.error) || 'ไม่มีการตอบกลับ'));
-      }
-    })
-    .catch(function(e) {
-      rollback('Network error: ' + e.message);
-    });
+  // 2. เข้าคิวส่งไป GAS (ทีละคำขอ กัน lock ชนกัน)
+  queueSave(
+    { action: 'addSNToBoxSet', warehouse: curWarehouse, set_id: setId, sn_data: snDataSnapshot },
+    function(msg) { rollback('บันทึกไม่สำเร็จ: ' + msg); }
+  );
 }
 
 function setCodesOf(set) {
