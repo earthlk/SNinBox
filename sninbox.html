@@ -1343,9 +1343,14 @@ function updateBoxHeader() {
 // ---- กล่องที่มี SN ถูกตัดสต็อกไปแล้ว (เทียบกับ Data SN ล่าสุดตอน Upload) ----
 function boxStale(b) { return b ? Number(b.stale_count || 0) : 0; }
 
+var _lockForcedCheck = false;   // true = โหมดตรวจสอบถูกบังคับเพราะกล่องล็อก (คืนโหมดบันทึกเมื่อพ้นล็อก)
+
 function hideBoxLock() {
   var el = document.getElementById('boxLock');
   if (el) { el.style.display = 'none'; el.innerHTML = ''; }
+  var ts = document.getElementById('vfTabSave');
+  if (ts) ts.style.display = '';
+  if (_lockForcedCheck) { _lockForcedCheck = false; setScanMode('save', true); }
 }
 
 // คืน true เมื่อกล่องถูกล็อก และจัดการแสดงแบนเนอร์ + ซ่อนช่องสแกนให้ด้วย
@@ -1358,9 +1363,14 @@ function applyBoxLock(box) {
   el.innerHTML = '<span class="ico">&#128274;</span><div>'
     + '<b>กล่องนี้ถูกล็อก — มี SN ที่ถูกตัดสต็อกไปแล้ว ' + st.toLocaleString('th-TH') + ' ตัว</b>'
     + '<p>SN ในกล่องนี้ไม่มีอยู่ใน Data SN ล่าสุด แปลว่าของถูกตัดออกจากสต็อกไปแล้ว จึงเพิ่ม SN เข้ากล่องนี้ไม่ได้อีก</p>'
-    + '<small>ต้องสร้างกล่องใหม่เพื่อบันทึก SN ต่อ · แถวสีแดงในตารางด้านล่างคือ SN ที่ถูกตัดสต็อก</small>'
+    + '<small>ต้องสร้างกล่องใหม่เพื่อบันทึก SN ต่อ · ยังใช้โหมด "ตรวจสอบ" สแกนเช็คของในกล่องได้ (ไม่บันทึกข้อมูล) · แถวสีแดงในตารางด้านล่างคือ SN ที่ถูกตัดสต็อก</small>'
     + '</div>';
-  document.getElementById('snInputArea').style.display = 'none';
+  // ล็อกเฉพาะการบันทึก — ช่องสแกนยังอยู่ แต่ใช้ได้เฉพาะโหมดตรวจสอบ
+  document.getElementById('snInputArea').style.display = '';
+  document.getElementById('vfTabs').style.display = '';
+  var ts = document.getElementById('vfTabSave');
+  if (ts) ts.style.display = 'none';
+  if (_scanMode !== 'check') { _lockForcedCheck = true; setScanMode('check', true); }
   return true;
 }
 
@@ -1379,7 +1389,7 @@ function selectBox(boxId) {
   document.getElementById('btnPrint').style.display      = '';
     document.getElementById('vfTabs').style.display = '';
   document.getElementById('snTableLbl').textContent      = 'รายการ SN ใน ' + box.box_id;
-  if (applyBoxLock(box)) document.getElementById('vfTabs').style.display = 'none';
+  applyBoxLock(box);
   clearSN();
   renderErrLog();
   renderVfStat();
@@ -5394,8 +5404,12 @@ function _vfKey() {
   return curBox ? ('Z' + curZone + ':' + curBox.box_id) : null;
 }
 
-function setScanMode(m) {
-  if (busyBlocked('ห้ามสลับโหมดบันทึก/ตรวจสอบ')) return;
+function setScanMode(m, silent) {
+  if (!silent && busyBlocked('ห้ามสลับโหมดบันทึก/ตรวจสอบ')) return;
+  if (m !== 'check' && !silent && curMode !== 'set' && curMode !== 'chk' && curBox && boxStale(curBox)) {
+    showToast('กล่องนี้ถูกล็อก — ใช้ได้เฉพาะโหมดตรวจสอบ', 'err');
+    return;
+  }
   _scanMode = (m === 'check') ? 'check' : 'save';
   var ts = document.getElementById('vfTabSave');
   var tc = document.getElementById('vfTabCheck');
@@ -5412,7 +5426,7 @@ function setScanMode(m) {
   }
   renderVfStat();
   paintVfHits();
-  showToast(_scanMode === 'check' ? 'โหมดตรวจสอบ — ไม่บันทึกข้อมูล' : 'โหมดบันทึก', 'ok');
+  if (!silent) showToast(_scanMode === 'check' ? 'โหมดตรวจสอบ — ไม่บันทึกข้อมูล' : 'โหมดบันทึก', 'ok');
 }
 
 function currentRows() {
