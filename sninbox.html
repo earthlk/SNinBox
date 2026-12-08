@@ -636,7 +636,6 @@ tr.row-new td{background:rgba(52,211,153,.16)!important;transition:background 1.
   <span id="statusPill" class="pill p-dim">-- เลือกโซน</span>
   <button class="btn btn-ghost btn-sm no-print" onclick="openGlobalSearch()" style="font-size:calc(11px*var(--fs));margin-left:8px">&#127758; ค้นทุกโซน</button>
   <button class="btn btn-ghost btn-sm no-print" onclick="openUpload()" style="font-size:calc(11px*var(--fs));margin-left:8px">&#8679; Upload CSV</button>
-  <span id="uploadStamp" class="no-print" title="เวลา Upload ข้อมูลล่าสุด" style="font-size:calc(11px*var(--fs));color:var(--muted);margin-left:8px;white-space:nowrap"></span>
 </div>
 
 <!-- Zone / Warehouse Bar -->
@@ -2594,9 +2593,10 @@ function upIsToday(ts) {
 }
 
 function updateUploadStamp() {
+  if (_stRaw) setStatus(_stRaw[0], _stRaw[1]);
+  return;
   var el = document.getElementById('uploadStamp');
   if (!el) return;
-  if (_stRaw) setStatus(_stRaw[0], _stRaw[1]);
   var key = (curMode === 'set' && curWarehouse === '002') ? '002' : (curMode === 'set' ? '' : curZone);
   var ts = key ? _uploadTimes[key] : 0;
   if (!key) {
