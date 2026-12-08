@@ -1204,7 +1204,7 @@ function renderBoxList(boxes) {
   var chip = '';
   if (_listQ) {
     show = show.filter(function(b) {
-      return listMatch(b.box_id, b.box_name, b.code, b.data_zone,
+      return _listSnIds[b.box_id] || listMatch(b.box_id, b.box_name, b.code, b.data_zone,
         b.type === 'single' ? displayName(b.code, b.box_name, 'sn') : '');
     });
     chip += listFilterChip(show.length, boxes.length);
@@ -3260,7 +3260,7 @@ function renderSetList(sets) {
   var show = sets;
   var chip = '';
   if (_listQ) {
-    show = show.filter(function(x) { return listMatch(x.set_id, x.set_name, x.codes); });
+    show = show.filter(function(x) { return _listSnIds[x.set_id] || listMatch(x.set_id, x.set_name, x.codes); });
     chip += listFilterChip(show.length, sets.length);
   }
   if (_boxFilter && curMode === 'set') {
@@ -4396,7 +4396,17 @@ async function runSearch(q) {
   try { await ensureSearchIndex(); }
   catch (e) { showToast('สร้างดัชนีไม่สำเร็จ: ' + e.message, 'err'); return; }
   if (document.getElementById('searchField').value.trim() !== q) return;
-  renderSearchResults(searchAll(q), q);
+  var res = searchAll(q);
+  renderSearchResults(res, q);
+  // ให้รายการกล่องฝั่งซ้ายแสดงกล่องที่มี SN ที่ค้นด้วย
+  var ids = {}, n = 0;
+  if (res && res.sn) res.sn.forEach(function(s) { s.hits.forEach(function(h) { if (!ids[h.id]) { ids[h.id] = 1; n++; } }); });
+  if (res && res.dup) res.dup.forEach(function(d) { d.hits.forEach(function(h) { if (!ids[h.id]) { ids[h.id] = 1; n++; } }); });
+  if (n || Object.keys(_listSnIds).length) {
+    _listSnIds = ids;
+    if (curMode === 'set') renderSetList(Object.values(window._sets || {}));
+    else if (curMode !== 'chk') renderBoxList(Object.values(window._boxes || {}));
+  }
 }
 
 function renderSearchResults(r, q) {
@@ -4594,12 +4604,14 @@ function clearBoxFilter() { setBoxFilter(null); }
 
 // ---- กรองรายการฝั่งซ้ายตามคำค้น ----
 var _listQ = '';
+var _listSnIds = {};   // box/set id ที่มี SN ตรงคำค้น (เติมหลังสร้างดัชนีค้นหาเสร็จ)
 
 function setListFilter(q) {
   var v = String(q || '').trim().toLowerCase();
   if (v.length < 2) v = '';
   if (v === _listQ) return;
   _listQ = v;
+  _listSnIds = {};
   if (curMode === 'chk')      renderChkList();
   else if (curMode === 'set') renderSetList(Object.values(window._sets || {}));
   else                        renderBoxList(Object.values(window._boxes || {}));
