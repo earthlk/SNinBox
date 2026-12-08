@@ -636,6 +636,7 @@ tr.row-new td{background:rgba(52,211,153,.16)!important;transition:background 1.
   <span id="statusPill" class="pill p-dim">-- เลือกโซน</span>
   <button class="btn btn-ghost btn-sm no-print" onclick="openGlobalSearch()" style="font-size:calc(11px*var(--fs));margin-left:8px">&#127758; ค้นทุกโซน</button>
   <button class="btn btn-ghost btn-sm no-print" onclick="openUpload()" style="font-size:calc(11px*var(--fs));margin-left:8px">&#8679; Upload CSV</button>
+  <span id="uploadStamp" class="no-print" title="เวลา Upload ข้อมูลล่าสุด" style="font-size:calc(11px*var(--fs));color:var(--muted);margin-left:8px;white-space:nowrap"></span>
 </div>
 
 <!-- Zone / Warehouse Bar -->
@@ -841,6 +842,7 @@ tr.row-new td{background:rgba(52,211,153,.16)!important;transition:background 1.
           </div>
         </div>
       </div>
+    <div id="uploadTimes" style="margin-bottom:12px"></div>
     <div class="upload-drop" id="uploadDrop" onclick="document.getElementById('csvFile').click()">
       <div class="upload-drop-ico">&#128196;</div>
       <p>ลากไฟล์มาวาง หรือ <b>คลิกเลือกไฟล์</b></p>
@@ -1046,6 +1048,7 @@ window.addEventListener('DOMContentLoaded', function() {
     }, 1200);
   }
   arInit();
+  loadUploadTimes();
   try { if (localStorage.getItem('bars_off') === '1') toggleBars(false); } catch (e) {}
     document.getElementById('chkZoneTabs').innerHTML = ZONES.map(function(z) {
     return '<button class="ztab" id="ctab_' + z + '" onclick="selectChkZone(\'' + z + '\')">' + z + '</button>';
@@ -1145,6 +1148,7 @@ async function selectZone(z) {
   stashCurrent();
   var tok = ++_navToken;
   curZone = z; curBox = null; curSNData = null;
+  updateUploadStamp();
   _searchIndexed = null; _indexPromise = null; _indexPromiseKey = null; _indexToken++;
   _boxFilter = null; clearSearch();
   document.getElementById('searchWrap').style.display = '';
@@ -2554,6 +2558,70 @@ var _zoneBadSN  = {}; // { zone: {n, lines[]} } แถวที่ sn ใช้�
 
 const REQUIRED_COLS = ['zone','item','item_name','code','shortname','sn','sn_date','agging','cost'];
 
+// ---- เวลา Upload ล่าสุดของแต่ละ Zone/คลัง (เก็บฝั่งเซิร์ฟเวอร์ ทุกคนเห็นตรงกัน) ----
+var _uploadTimes = {};
+
+async function loadUploadTimes() {
+  try {
+    var r = await api({ action: 'getUploadTimes' });
+    if (r && r.times) { _uploadTimes = r.times; }
+  } catch (e) { console.warn('getUploadTimes', e); }
+  updateUploadStamp();
+  if (document.getElementById('uploadModal').classList.contains('open')) renderUploadTimes();
+}
+
+function fmtUpTs(ts) {
+  if (!ts) return '';
+  var d = new Date(Number(ts));
+  var hh = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+  var dd = d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: '2-digit' });
+  var mins = Math.max(0, Math.round((Date.now() - d.getTime()) / 60000));
+  var ago = mins < 1 ? 'เมื่อสักครู่' : mins < 60 ? mins + ' นาทีที่แล้ว'
+          : mins < 1440 ? Math.floor(mins / 60) + ' ชม.ที่แล้ว' : Math.floor(mins / 1440) + ' วันที่แล้ว';
+  return dd + ' ' + hh + ' น. (' + ago + ')';
+}
+
+function upIsToday(ts) {
+  return ts && new Date(Number(ts)).toDateString() === new Date().toDateString();
+}
+
+function updateUploadStamp() {
+  var el = document.getElementById('uploadStamp');
+  if (!el) return;
+  var key = (curMode === 'set' && curWarehouse === '002') ? '002' : (curMode === 'set' ? '' : curZone);
+  var ts = key ? _uploadTimes[key] : 0;
+  if (!key) {
+    Object.keys(_uploadTimes).forEach(function(k) { if (k !== '002' && _uploadTimes[k] > ts) ts = _uploadTimes[k]; });
+  }
+  var lbl = key ? (key === '002' ? 'คลัง 002' : 'Zone ' + key) : 'ล่าสุด';
+  el.innerHTML = ts ? '&#8679; ' + lbl + ': <b style="color:' + (upIsToday(ts) ? 'var(--green,#34d399)' : 'var(--yellow)') + '">'
+                      + fmtUpTs(ts) + '</b>'
+                    : (key ? '&#8679; ' + lbl + ': ยังไม่เคย Upload' : '');
+}
+
+function renderUploadTimes() {
+  var el = document.getElementById('uploadTimes');
+  if (!el) return;
+  var keys = _uploadTarget === '002' ? ['002'] : ZONES.slice();
+  el.innerHTML = '<div style="font-size:calc(11px*var(--fs));font-weight:700;color:var(--muted);letter-spacing:1px;margin-bottom:6px">UPLOAD ล่าสุด</div>'
+    + '<div style="display:flex;flex-wrap:wrap;gap:6px">' + keys.map(function(k) {
+      var ts = _uploadTimes[k];
+      var col = !ts ? 'var(--muted)' : upIsToday(ts) ? 'var(--green,#34d399)' : 'var(--yellow)';
+      return '<div style="border:1px solid var(--border);border-radius:8px;padding:5px 9px;font-size:calc(11px*var(--fs))">'
+        + '<b>' + (k === '002' ? 'คลัง 002' : 'Zone ' + k) + '</b> '
+        + '<span style="color:' + col + '">' + (ts ? fmtUpTs(ts) : 'ยังไม่เคย Upload') + '</span></div>';
+    }).join('') + '</div>';
+}
+
+async function markUploaded(key) {
+  try {
+    var r = await api({ action: 'markUploadTime', zone: key }, 'POST');
+    if (r && r.ts) _uploadTimes[key] = r.ts;
+  } catch (e) { console.warn('markUploadTime', e); }
+  updateUploadStamp();
+  if (document.getElementById('uploadModal').classList.contains('open')) renderUploadTimes();
+}
+
 function openUpload() {
   if (busyBlocked('ห้าม Upload')) return;
   _csvData = null;
@@ -2571,6 +2639,8 @@ function openUpload() {
   document.getElementById('btnUploadCancel').textContent = 'ยกเลิก';
   document.getElementById('btnUploadCancel').onclick = closeUpload;
   document.getElementById('uploadModal').classList.add('open');
+  renderUploadTimes();
+  loadUploadTimes();
 }
 
 function closeUpload() {
@@ -2752,6 +2822,8 @@ function validateAndPreviewCSV(text) {
       var bs = _zoneBadSN[zKey];
       tbody += '<tr><td><b>Zone ' + zKey + '</b></td><td>' + rows.length + ' rows</td>'
              + '<td class="preview-ok">&#10003; พร้อม Upload'
+             + (_uploadTimes[zKey] ? '<br><span style="color:' + (upIsToday(_uploadTimes[zKey]) ? 'var(--yellow)' : 'var(--muted)')
+                 + '">' + (upIsToday(_uploadTimes[zKey]) ? '&#9888; ' : '') + 'Upload ล่าสุด ' + fmtUpTs(_uploadTimes[zKey]) + '</span>' : '')
              + (bs ? '<br><span style="color:var(--yellow);font-weight:700">&#9888; sn ใช้ไม่ได้ '
                      + bs.n.toLocaleString('th-TH') + ' แถว (บรรทัด ' + bs.lines.join(', ')
                      + (bs.n > bs.lines.length ? ' …' : '') + ') — โซนนี้จะข้ามการตรวจตัดสต็อก</span>' : '')
@@ -2873,6 +2945,7 @@ async function doUpload() {
         } catch(e) { console.warn('checkStaleSNs ' + z, e); }
       }
 
+      await markUploaded(z);
       stepEl.className = 'progress-step step-done';
       stepEl.innerHTML = '&#10003; Zone ' + z + ' — ' + allRows.length + ' rows | ' + resIdx.codes + ' Code' + staleTxt;
 
@@ -3157,6 +3230,7 @@ function setMode(mode) {
   document.getElementById('chkZoneTabs').style.display   = mode === 'chk' ? '' : 'none';
 
   curZone = null; curBox = null; curWarehouse = null; curSet = null;
+  updateUploadStamp();
   fixedList(false);
   document.querySelectorAll('#zoneTabs .ztab, #warehouseTabs .ztab').forEach(function(t){ t.classList.remove('active'); });
   markTabsCached();
@@ -3201,6 +3275,7 @@ async function selectWarehouse(w) {
   stashCurrent();
   var tok = ++_navToken;
   curWarehouse = w; curSet = null; curSNData = null; _kitDraft = null;
+  updateUploadStamp();
   _searchIndexed = null; _indexPromise = null; _indexPromiseKey = null; _indexToken++;
   _boxFilter = null; clearSearch();
   document.getElementById('searchWrap').style.display = '';
@@ -6796,6 +6871,7 @@ async function doUpload002() {
     var ri = await api({ action: 'rebuildIndexW', warehouse: '002' }, 'POST');
     if (!ri || ri.error) throw new Error('CodeIndex: ' + ((ri && ri.error) || 'ไม่มีการตอบกลับ'));
 
+    await markUploaded('002');
     stepEl.className = 'progress-step step-done';
     stepEl.innerHTML = '&#10003; คลัง 002 — ' + rows.length + ' rows | ' + ri.codes + ' Code';
     setProgress(100, 'เสร็จสิ้น!');
@@ -6851,6 +6927,7 @@ function setUploadTarget(t) {
     '<p>ลากไฟล์มาวาง หรือ <b>คลิกเลือกไฟล์</b></p>' +
     '<p style="font-size:calc(11px*var(--fs));margin-top:4px">รองรับ .csv เท่านั้น</p>';
   enableUpload(false);
+  renderUploadTimes();
 }
 
 function toggleBars(on) {
