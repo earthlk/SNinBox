@@ -2454,8 +2454,16 @@ function resetRight() {
   document.getElementById('vfStat').style.display = 'none';
 }
 
+var _stRaw = null;
 function setStatus(t, txt) {
   var el = document.getElementById('statusPill');
+  _stRaw = [t, txt];
+  var m = /^Zone (\w+) \| Data SN/.exec(String(txt));
+  if (m && _uploadTimes[m[1]]) {
+    var d = new Date(Number(_uploadTimes[m[1]]));
+    txt += ' | Upload ' + d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' }) + ' '
+         + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) + ' น.';
+  }
   el.textContent = txt;
   el.className = 'pill ' + (t === 'ok' ? 'p-ok' : t === 'err' ? 'p-err' : 'p-dim');
 }
@@ -2588,6 +2596,7 @@ function upIsToday(ts) {
 function updateUploadStamp() {
   var el = document.getElementById('uploadStamp');
   if (!el) return;
+  if (_stRaw) setStatus(_stRaw[0], _stRaw[1]);
   var key = (curMode === 'set' && curWarehouse === '002') ? '002' : (curMode === 'set' ? '' : curZone);
   var ts = key ? _uploadTimes[key] : 0;
   if (!key) {
