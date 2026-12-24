@@ -68,7 +68,7 @@ body.bars-off .right-top{padding-right:128px}
 .bcard-badge{font-size:calc(10px*var(--fs));font-weight:700;padding:1px 7px;border-radius:4px}
 .badge-single{background:rgba(52,211,153,.15);color:var(--green)}
 .badge-multi{background:rgba(251,191,36,.15);color:var(--yellow)}
-.bcard-count{white-space:nowrap;margin-left:auto;font-size:calc(10px*var(--fs));font-weight:700;padding:2px 7px;border-radius:20px;background:rgba(91,141,238,.15);color:var(--accent)}
+.bcard-count{margin-left:auto;font-size:calc(10px*var(--fs));font-weight:700;padding:2px 7px;border-radius:20px;background:rgba(91,141,238,.15);color:var(--accent)}
 .bcard-info{display:flex;flex-direction:column;gap:2px}
 .binfo-row{display:flex;gap:6px;font-size:calc(11px*var(--fs));align-items:baseline}
 .binfo-lbl{color:var(--muted);min-width:38px;font-weight:600;flex-shrink:0}
@@ -1221,27 +1221,7 @@ function codeUnboxed(code) {
   for (var i = 0; i < sns.length; i++) if (!boxed[sns[i]]) n++;
   return n;
 }
-function boxCountText(boxId, n) {
-  var b = window._boxes && window._boxes[boxId];
-  var out = '<b>' + n + '</b> ในกล่อง';
-  if (b && b.type === 'single' && b.code) {
-    var u = codeUnboxed(b.code);
-    if (u >= 0) out += ' <span style="color:var(--yellow)">· <b>' + u + '</b> ยังไม่เข้ากล่อง</span>';
-  }
-  return out;
-}
-
-// อัปเดตป้ายของกล่องอื่นที่เป็น Code เดียวกัน (ตัวเลข "ยังไม่เข้ากล่อง" เปลี่ยนตาม)
-function refreshSiblingCounts(boxId) {
-  var b = window._boxes && window._boxes[boxId];
-  if (!b || b.type !== 'single' || !b.code) return;
-  Object.keys(window._boxes).forEach(function(id) {
-    var o = window._boxes[id];
-    if (id === boxId || o.type !== 'single' || String(o.code).trim() !== String(b.code).trim()) return;
-    var el = document.querySelector('#bc_' + id + ' .bcard-count');
-    if (el) el.innerHTML = boxCountText(id, o.sn_count);
-  });
-}
+function boxCountText(boxId, n) { return n + ' SN'; }
 
 // ---- Box List ----
 function renderBoxList(boxes) {
@@ -1356,14 +1336,16 @@ function updateBoxHeader() {
       [[b.box_id, 'cid'], [single ? (b.code || '-') : (b.data_zone || curZone || '-'), 'zid']],
       nm, false,
       [
-        ['f', rows.length.toLocaleString('th-TH'), 'SN ในกล่อง'],
+        ['f', rows.length.toLocaleString('th-TH'), 'SN ในกล่อง']
+      ].concat(single && codeUnboxed(b.code) >= 0
+        ? [['e', codeUnboxed(b.code).toLocaleString('th-TH'), 'ยังไม่เข้ากล่อง']] : []).concat([
         ['',  single ? '1' : String(countCodes(rows)), 'Code'],
         ['txt', single ? (b.data_zone || curZone || '-')
                        : (zl.length ? zl.slice(0, 2).join(' · ') + (zl.length > 2 ? ' +' + (zl.length - 2) : '')
                                     : (b.data_zone || '-')), 'Zone'],
         ['txt', single ? '1 Code' : 'หลาย Code', 'ประเภท'],
         ['sm',  fmtDate(b.created_date), 'สร้างเมื่อ']
-      ]);
+      ]));
     return;
   }
 
@@ -1960,7 +1942,7 @@ async function saveSN() {
   if (window._boxes && window._boxes[boxId]) {
     window._boxes[boxId].sn_count = _cacheBoxSNs[boxId].length;
     var countEl = document.querySelector('#bc_' + boxId + ' .bcard-count');
-    if (countEl) countEl.innerHTML = boxCountText(boxId, _cacheBoxSNs[boxId].length); refreshSiblingCounts(boxId);
+    if (countEl) countEl.innerHTML = boxCountText(boxId, _cacheBoxSNs[boxId].length);
   }
   renderSNTable(_cacheBoxSNs[boxId]);
   clearSN();
@@ -1980,7 +1962,7 @@ async function saveSN() {
       if (window._boxes && window._boxes[boxId]) {
         window._boxes[boxId].sn_count = _cacheBoxSNs[boxId].length;
         var countEl2 = document.querySelector('#bc_' + boxId + ' .bcard-count');
-        if (countEl2) countEl2.innerHTML = boxCountText(boxId, _cacheBoxSNs[boxId].length); refreshSiblingCounts(boxId);
+        if (countEl2) countEl2.innerHTML = boxCountText(boxId, _cacheBoxSNs[boxId].length);
       }
       if (curBox && curBox.box_id === boxId) renderSNTable(_cacheBoxSNs[boxId]);
       showSNErr('บันทึกไม่สำเร็จ: ' + msg, snEntry.sn);
@@ -2001,7 +1983,7 @@ async function doRemoveSN(sn) {
     if (window._boxes && window._boxes[bid]) {
       window._boxes[bid].sn_count = _cacheBoxSNs[bid].length;
       var countEl = document.querySelector('#bc_' + bid + ' .bcard-count');
-      if (countEl) countEl.innerHTML = boxCountText(bid, _cacheBoxSNs[bid].length); refreshSiblingCounts(bid);
+      if (countEl) countEl.innerHTML = boxCountText(bid, _cacheBoxSNs[bid].length);
     }
   }
 
@@ -4200,7 +4182,7 @@ async function refreshBoxSNs(boxId) {
     if (window._boxes && window._boxes[boxId]) {
       window._boxes[boxId].sn_count = _cacheBoxSNs[boxId].length;
       var c = document.querySelector('#bc_' + boxId + ' .bcard-count');
-      if (c) c.innerHTML = boxCountText(boxId, _cacheBoxSNs[boxId].length); refreshSiblingCounts(boxId);
+      if (c) c.innerHTML = boxCountText(boxId, _cacheBoxSNs[boxId].length);
     }
     if (curBox && curBox.box_id === boxId) renderSNTable(_cacheBoxSNs[boxId]);
     return true;
